@@ -70,10 +70,10 @@ type Server struct {
 
 	pauseMu sync.Mutex
 	pauseCV *sync.Cond
-	paused  map[string]bool // path prefixes whose uploads are held
+	paused  map[string]bool          // path prefixes whose uploads are held
 	delays  map[string]time.Duration // path prefixes whose uploads are slowed down
-	failing map[string]int  // path prefixes whose uploads are rejected, by status
-	failDL  map[string]int  // path prefixes whose downloads are rejected, by status
+	failing map[string]int           // path prefixes whose uploads are rejected, by status
+	failDL  map[string]int           // path prefixes whose downloads are rejected, by status
 
 	dlMu      sync.Mutex
 	dlBytes   map[string]int64         // content bytes served, by item ID
