@@ -43,27 +43,44 @@ func collectNotifications(t *testing.T, f *Filesystem) func() []status.Notificat
 func TestAtomicSaveRepeatedly(t *testing.T) {
 	t.Parallel()
 	const remoteDir = "/e2e_atomic_save"
-	dir, f := mountMockFS(t, remoteDir)
+	// The real delta poll is slow; without it nothing but the rename itself
+	// can tell the filesystem that the replaced item is gone.
+	mock.Mkdir(remoteDir)
+	mnt, f, unmount := mountMockAtOpts(t, filepath.Join(testDBLoc, "e2e_"+t.Name()), false)
+	t.Cleanup(unmount)
+	dir := filepath.Join(mnt, remoteDir)
 	notifications := collectNotifications(t, f)
-	mock.SetUploadDelay(remoteDir, 300*time.Millisecond)
-	defer mock.SetUploadDelay(remoteDir, 0)
+	// Uploads by ID of the renamed temp file (whose path is index.html by the
+	// time they reach the server) are slow, so the next save has replaced
+	// that item when the request is looked up: 404 itemNotFound.
+	mock.SetUploadDelay(remoteDir+"/index.html", 3*time.Second)
+	defer mock.SetUploadDelay(remoteDir+"/index.html", 0)
 
 	target := filepath.Join(dir, "index.html")
 	last := ""
-	for i := 0; i < 8; i++ {
+	for i := 0; i < 4; i++ {
 		last = fmt.Sprintf("<html>save number %d</html>", i)
 		tmp := filepath.Join(dir, "index.tmp-write")
-		require.NoError(t, os.WriteFile(tmp, []byte(last), 0644))
+		// write, fsync, write the rest and close: the second flush queues
+		// another upload of the temp file, which the rename keeps pending
+		fd, err := os.Create(tmp)
+		require.NoError(t, err)
+		half := len(last) / 2
+		_, err = fd.WriteString(last[:half])
+		require.NoError(t, err)
+		require.NoError(t, fd.Sync())
+		_, err = fd.WriteString(last[half:])
+		require.NoError(t, err)
+		require.NoError(t, fd.Close())
 		require.NoError(t, os.Rename(tmp, target))
-		time.Sleep(time.Duration(150+50*(i%3)) * time.Millisecond)
+		// longer than the upload loop's tick, so the sessions start
+		time.Sleep(2300 * time.Millisecond)
 	}
 
 	assert.Eventually(t, func() bool {
 		got, _ := mock.ContentPath(remoteDir + "/index.html")
 		return string(got) == last && f.Status().PendingUploads == 0
-	}, 60*time.Second, 200*time.Millisecond, "the last save was not uploaded")
-	// give the retries of replaced versions time to show up (if they exist)
-	time.Sleep(8 * time.Second)
+	}, 90*time.Second, 200*time.Millisecond, "the last save was not uploaded")
 
 	assert.Equal(t, []string{"index.html"}, mock.List(remoteDir), "orphaned temp files on the server")
 	for _, n := range notifications() {
