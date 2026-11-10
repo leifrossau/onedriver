@@ -35,6 +35,12 @@ type Backend interface {
 	EvictPath(path string) error
 	WebURL(path string) (string, error)
 	Transfers() []status.Transfer
+	// FailedUploads returns the paths of files whose upload was given up
+	FailedUploads() []string
+	// RetryFailed queues the failed uploads again
+	RetryFailed()
+	// ClearError dismisses the error state of failed uploads
+	ClearError()
 	// TransfersVersion changes whenever Transfers may return something new
 	TransfersVersion() uint64
 	// TakeChangedPaths returns and clears the paths (relative to the
@@ -278,6 +284,7 @@ func (s *Service) properties() map[string]dbus.Variant {
 		"Checking":         v(st.Checking),
 		"LastError":        v(st.LastError),
 		"AuthExpired":      v(st.AuthExpired),
+		"FailedUploads":    v(s.backend.FailedUploads()),
 	}
 }
 
@@ -373,6 +380,20 @@ func (m *methods) GetTransfers() ([]transfer, *dbus.Error) {
 		out = append(out, transfer{t.Path, t.Direction, t.State, t.BytesDone, t.BytesTotal, t.QueuedAt})
 	}
 	return out, nil
+}
+
+func (m *methods) GetFailedUploads() ([]string, *dbus.Error) {
+	return m.s.backend.FailedUploads(), nil
+}
+
+func (m *methods) RetryFailed() *dbus.Error {
+	m.s.backend.RetryFailed()
+	return nil
+}
+
+func (m *methods) ClearError() *dbus.Error {
+	m.s.backend.ClearError()
+	return nil
 }
 
 func (m *methods) GetFileState(path string) (string, bool, *dbus.Error) {
@@ -474,6 +495,9 @@ func introspectionNode() *introspect.Node {
 					method("Evict", arg("path", "s", "in")),
 					method("GetWebURL", arg("path", "s", "in"), arg("url", "s", "out")),
 					method("GetTransfers", arg("transfers", "a(sssttx)", "out")),
+					method("GetFailedUploads", arg("paths", "as", "out")),
+					method("RetryFailed"),
+					method("ClearError"),
 				},
 				Signals: []introspect.Signal{
 					{Name: "Notify", Args: []introspect.Arg{
@@ -488,6 +512,7 @@ func introspectionNode() *introspect.Node {
 					prop("PinnedFiles", "u"), prop("PinnedBytes", "t"), prop("CacheBytes", "t"),
 					prop("QuotaUsed", "t"), prop("QuotaTotal", "t"), prop("LastSync", "x"), prop("Checking", "b"),
 					prop("LastError", "s"), prop("AuthExpired", "b"),
+					prop("FailedUploads", "as"),
 				},
 			},
 		},

@@ -1176,10 +1176,35 @@ func (f *Filesystem) Rename(cancel <-chan struct{}, in *fuse.RenameIn, name stri
 		return fuse.EREMOTEIO
 	}
 
+	// an existing file at the destination is replaced by the move
+	var replaced *Inode
+	if existing, _ := f.GetChild(newParentID, newName, f.auth); existing != nil &&
+		existing != inode && !existing.IsDir() {
+		replaced = existing
+	}
+
 	// perform remote rename
 	if err = graph.Rename(id, newName, newParentID, f.auth); err != nil {
 		ctx.Error().Err(err).Msg("Failed to rename remote item.")
 		return fuse.EREMOTEIO
+	}
+
+	if replaced != nil {
+		// The replaced item is gone on the server and now locally. Its
+		// pending upload (if any) would only fail with itemNotFound, so cancel
+		// it. The source keeps its own upload, as its ID does not change.
+		replacedID := replaced.ID()
+		ctx.Debug().Str("replacedID", replacedID).Msg("Rename replaced an existing item.")
+		if replaced.Name() != newName {
+			// Only the case differs (lookups are case insensitive): the
+			// kernel may still resolve the old spelling to this inode, so
+			// keep it around until the delta loop removes it.
+			f.uploads.CancelUpload(replacedID)
+			f.noteUploadGone(replacedID)
+		} else {
+			f.DeleteID(replacedID)
+			f.content.Delete(replacedID)
+		}
 	}
 
 	// now rename local copy

@@ -14,6 +14,8 @@ const (
 	notifObj   = dbus.ObjectPath("/org/freedesktop/Notifications")
 	loginKey   = "login"
 	loginLabel = "Log in"
+	retryKey   = "retry"
+	dismissKey = "dismiss"
 )
 
 // notifEvent is one Notify signal received from an instance.
@@ -30,6 +32,8 @@ type notification struct {
 	Login   bool // offer a "Log in" action
 	// Instance is the bus name of the instance to log in
 	Instance string
+	// Retry offers "Retry" and "Dismiss" actions (failed uploads) for Instance
+	Retry bool
 }
 
 // compose turns a burst of events into as few notifications as possible: one
@@ -53,9 +57,9 @@ func compose(events []notifEvent) []notification {
 		switch k.kind {
 		case "conflict":
 			if n == 1 {
-				out = append(out, notification{"OneDrive", fmt.Sprintf("Conflict in %s: kept both versions", path.Base(e.Path)), "dialog-warning", false, ""})
+				out = append(out, notification{"OneDrive", fmt.Sprintf("Conflict in %s: kept both versions", path.Base(e.Path)), "dialog-warning", false, "", false})
 			} else {
-				out = append(out, notification{"OneDrive", fmt.Sprintf("%d conflicts in %s: kept both versions of each file", n, k.mount), "dialog-warning", false, ""})
+				out = append(out, notification{"OneDrive", fmt.Sprintf("%d conflicts in %s: kept both versions of each file", n, k.mount), "dialog-warning", false, "", false})
 			}
 		case "upload-failed":
 			if n == 1 {
@@ -63,12 +67,12 @@ func compose(events []notifEvent) []notification {
 				if e.Message != "" {
 					body += ": " + e.Message
 				}
-				out = append(out, notification{"OneDrive", body, "dialog-error", false, ""})
+				out = append(out, notification{"OneDrive", body, "dialog-error", false, e.Instance, true})
 			} else {
-				out = append(out, notification{"OneDrive", fmt.Sprintf("%d uploads failed in %s", n, k.mount), "dialog-error", false, ""})
+				out = append(out, notification{"OneDrive", fmt.Sprintf("%d uploads failed in %s", n, k.mount), "dialog-error", false, e.Instance, true})
 			}
 		case "auth-expired":
-			out = append(out, notification{"OneDrive", "Your OneDrive login has expired. Please log in again.", "dialog-password", true, e.Instance})
+			out = append(out, notification{"OneDrive", "Your OneDrive login has expired. Please log in again.", "dialog-password", true, e.Instance, false})
 		default:
 			body := e.Message
 			if n > 1 {
@@ -77,7 +81,7 @@ func compose(events []notifEvent) []notification {
 			if body == "" {
 				body = "An error occurred"
 			}
-			out = append(out, notification{"OneDrive", body, "dialog-error", false, ""})
+			out = append(out, notification{"OneDrive", body, "dialog-error", false, "", false})
 		}
 	}
 	return out
@@ -86,18 +90,20 @@ func compose(events []notifEvent) []notification {
 // Notifier shows desktop notifications, coalescing bursts of events that
 // arrive within a short window.
 type Notifier struct {
-	conn    *dbus.Conn
-	window  time.Duration
-	onLogin func(instance string)
+	conn   *dbus.Conn
+	window time.Duration
+	// onAction is called when an action button is clicked, with the action key
+	// (loginKey, retryKey, dismissKey) and the bus name of the instance
+	onAction func(key, instance string)
 
 	mu      sync.Mutex
 	pending []notifEvent
 	timer   *time.Timer
-	login   map[uint32]string
+	targets map[uint32]string // notification id -> instance, for those with actions
 }
 
-func newNotifier(conn *dbus.Conn, window time.Duration, onLogin func(instance string)) *Notifier {
-	return &Notifier{conn: conn, window: window, onLogin: onLogin, login: map[uint32]string{}}
+func newNotifier(conn *dbus.Conn, window time.Duration, onAction func(key, instance string)) *Notifier {
+	return &Notifier{conn: conn, window: window, onAction: onAction, targets: map[uint32]string{}}
 }
 
 // Add queues an event; the batch is sent once the window has elapsed.
@@ -122,8 +128,11 @@ func (n *Notifier) flush() {
 
 func (n *Notifier) send(nt notification) {
 	actions := []string{}
-	if nt.Login {
+	switch {
+	case nt.Login:
 		actions = []string{loginKey, loginLabel}
+	case nt.Retry:
+		actions = []string{retryKey, "Retry", dismissKey, "Dismiss"}
 	}
 	hints := map[string]dbus.Variant{"desktop-entry": dbus.MakeVariant("onedriver-tray")}
 	call := n.conn.Object(notifDst, notifObj).Call(notifDst+".Notify", 0,
@@ -132,9 +141,9 @@ func (n *Notifier) send(nt notification) {
 		return
 	}
 	var id uint32
-	if call.Store(&id) == nil && nt.Login {
+	if call.Store(&id) == nil && len(actions) > 0 {
 		n.mu.Lock()
-		n.login[id] = nt.Instance
+		n.targets[id] = nt.Instance
 		n.mu.Unlock()
 	}
 }
@@ -142,9 +151,9 @@ func (n *Notifier) send(nt notification) {
 // ActionInvoked handles the org.freedesktop.Notifications.ActionInvoked signal.
 func (n *Notifier) ActionInvoked(id uint32, key string) {
 	n.mu.Lock()
-	inst, ok := n.login[id]
+	inst, ok := n.targets[id]
 	n.mu.Unlock()
-	if ok && key == loginKey {
-		n.onLogin(inst)
+	if ok && (key == loginKey || key == retryKey || key == dismissKey) {
+		n.onAction(key, inst)
 	}
 }

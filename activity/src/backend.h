@@ -20,6 +20,10 @@ class Backend : public QObject
     Q_PROPERTY(bool checking READ checking NOTIFY statusChanged)
     Q_PROPERTY(QString checkText READ checkText NOTIFY statusChanged)
     Q_PROPERTY(bool isError READ isError NOTIFY statusChanged)
+    Q_PROPERTY(bool failedUploadsBanner READ failedUploadsBanner NOTIFY statusChanged)
+    Q_PROPERTY(QString failedError READ failedError NOTIFY statusChanged)
+    Q_PROPERTY(QString failedFiles READ failedFiles NOTIFY statusChanged)
+    Q_PROPERTY(bool canRetryFailed READ canRetryFailed NOTIFY statusChanged)
     Q_PROPERTY(bool paused READ paused NOTIFY statusChanged)
     Q_PROPERTY(QString quotaText READ quotaText NOTIFY statusChanged)
     Q_PROPERTY(double quotaFraction READ quotaFraction NOTIFY statusChanged)
@@ -42,6 +46,14 @@ public:
     bool checking() const { return connected() && m_status.value(QStringLiteral("Checking")).toBool(); }
     // "Checking for changes…" or "Checked 3 min ago"
     QString checkText() const;
+    // the state is "error" because uploads failed (daemon interface v1.6; older
+    // daemons do not report which files, so there is no banner)
+    bool failedUploadsBanner() const { return isError() && !failedUploadPaths().isEmpty() && !m_status.value(QStringLiteral("AuthExpired")).toBool(); }
+    QString failedError() const;
+    QString failedFiles() const;
+    // whether the daemon has RetryFailed/ClearError (reports FailedUploads)
+    bool canRetryFailed() const { return m_status.contains(QStringLiteral("FailedUploads")); }
+    QStringList failedUploadPaths() const;
     bool paused() const { return m_status.value(QStringLiteral("Paused")).toBool(); }
     QString quotaText() const;
     double quotaFraction() const;
@@ -56,6 +68,9 @@ public:
     Q_INVOKABLE void syncNow();
     Q_INVOKABLE void openMountPoint();
     Q_INVOKABLE void openSettings();
+    Q_INVOKABLE void retryFailed();
+    Q_INVOKABLE void clearError();
+    Q_INVOKABLE void showFailedFile(); // folder of the first failed upload
     Q_INVOKABLE void openFile(const QString &path);   // path relative to the mountpoint
     Q_INVOKABLE void openFolder(const QString &path); // folder containing path
     Q_INVOKABLE void viewOnline(const QString &path);

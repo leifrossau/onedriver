@@ -70,9 +70,10 @@ type Server struct {
 
 	pauseMu sync.Mutex
 	pauseCV *sync.Cond
-	paused  map[string]bool // path prefixes whose uploads are held
-	failing map[string]int  // path prefixes whose uploads are rejected, by status
-	failDL  map[string]int  // path prefixes whose downloads are rejected, by status
+	paused  map[string]bool          // path prefixes whose uploads are held
+	delays  map[string]time.Duration // path prefixes whose uploads are slowed down
+	failing map[string]int           // path prefixes whose uploads are rejected, by status
+	failDL  map[string]int           // path prefixes whose downloads are rejected, by status
 
 	dlMu      sync.Mutex
 	dlBytes   map[string]int64         // content bytes served, by item ID
@@ -132,6 +133,7 @@ func New() *Server {
 		uploads: make(map[string]*uploadSession),
 		paused:  make(map[string]bool),
 		failing: make(map[string]int),
+		delays:  make(map[string]time.Duration),
 		failDL:  make(map[string]int),
 
 		faultHits: make(map[string]int),
@@ -313,10 +315,33 @@ func (s *Server) failDownloadStatus(p string) int {
 // waitPaused blocks while uploads to path p are paused.
 func (s *Server) waitPaused(p string) {
 	s.pauseMu.Lock()
-	defer s.pauseMu.Unlock()
 	for s.isPaused(p) {
 		s.pauseCV.Wait()
 	}
+	var delay time.Duration
+	for prefix, d := range s.delays {
+		if under(p, prefix) && d > delay {
+			delay = d
+		}
+	}
+	s.pauseMu.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+}
+
+// SetUploadDelay makes every request that writes file content for items at or
+// below pathPrefix take d longer (0 removes the delay). The item is looked up
+// after the delay, so an item that was replaced or deleted in the meantime is
+// not found, as on a slow connection.
+func (s *Server) SetUploadDelay(pathPrefix string, d time.Duration) {
+	s.pauseMu.Lock()
+	defer s.pauseMu.Unlock()
+	if d <= 0 {
+		delete(s.delays, path.Clean("/"+pathPrefix))
+		return
+	}
+	s.delays[path.Clean("/"+pathPrefix)] = d
 }
 
 // ---- helpers for tests: mutate "server-side" state directly ----

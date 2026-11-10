@@ -125,6 +125,57 @@ Window {
 
             Kirigami.Separator { Layout.fillWidth: true }
 
+            // ---- failed uploads ----
+            Rectangle {
+                id: failedBanner
+                Layout.fillWidth: true
+                visible: win.backend.failedUploadsBanner
+                implicitHeight: failedColumn.implicitHeight + 2 * Kirigami.Units.largeSpacing
+                color: Qt.alpha(Kirigami.Theme.negativeTextColor, 0.12)
+
+                ColumnLayout {
+                    id: failedColumn
+                    anchors.fill: parent
+                    anchors.margins: Kirigami.Units.largeSpacing
+                    spacing: Kirigami.Units.smallSpacing
+
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        text: win.backend.failedError
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        color: Kirigami.Theme.negativeTextColor
+                    }
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        text: win.backend.failedFiles
+                        elide: Text.ElideMiddle
+                        font.bold: true
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+                        QQC2.Button {
+                            text: qsTr("Retry")
+                            visible: win.backend.canRetryFailed
+                            onClicked: win.backend.retryFailed()
+                        }
+                        QQC2.Button {
+                            text: qsTr("Dismiss")
+                            visible: win.backend.canRetryFailed
+                            onClicked: win.backend.clearError()
+                        }
+                        QQC2.Button {
+                            text: qsTr("Show file")
+                            onClicked: win.backend.showFailedFile()
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                }
+            }
+            Kirigami.Separator { Layout.fillWidth: true; visible: failedBanner.visible }
+
             // ---- lists ----
             QQC2.ScrollView {
                 id: scroll

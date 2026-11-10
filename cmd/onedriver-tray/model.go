@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -42,7 +43,12 @@ type Instance struct {
 	Checking         bool // a user requested check is running (daemon v1.5+)
 	LastError        string
 	AuthExpired      bool
-	Recent           []RecentItem
+	// FailedUploads are the paths (relative to the mountpoint) of files whose
+	// upload was given up; CanRetry is false for daemons older than v1.6,
+	// which cannot retry or dismiss them (and do not report them either)
+	FailedUploads []string
+	CanRetry      bool
+	Recent        []RecentItem
 }
 
 func (i Instance) paused() bool { return i.Paused || i.State == StatePaused }
@@ -229,16 +235,19 @@ func sorted(insts []Instance) []Instance {
 
 // Action kinds triggered by menu items.
 const (
-	ActOpenFolder = "open-folder"
-	ActOpenFile   = "open-file"
-	ActPause      = "pause"
-	ActResume     = "resume"
-	ActSyncNow    = "sync"
-	ActResync     = "resync"
-	ActLogin      = "login"
-	ActSettings   = "settings"
-	ActActivity   = "activity"
-	ActQuit       = "quit"
+	ActOpenFolder  = "open-folder"
+	ActOpenFile    = "open-file"
+	ActPause       = "pause"
+	ActResume      = "resume"
+	ActSyncNow     = "sync"
+	ActResync      = "resync"
+	ActLogin       = "login"
+	ActRetryFailed = "retry-failed"
+	ActClearError  = "clear-error"
+	ActShowFile    = "show-file"
+	ActSettings    = "settings"
+	ActActivity    = "activity"
+	ActQuit        = "quit"
 )
 
 // Action is what happens when a menu item is clicked.
@@ -293,6 +302,16 @@ func instanceItems(i Instance, now time.Time) []*MenuItem {
 	}
 	m = append(m, recent)
 
+	if i.state() == StateError && len(i.FailedUploads) > 0 {
+		if i.CanRetry {
+			m = append(m, item("Retry failed uploads", &Action{Kind: ActRetryFailed, Instance: i.BusName}))
+			m = append(m, item("Dismiss error", &Action{Kind: ActClearError, Instance: i.BusName}))
+		}
+		show := item("Show file", &Action{Kind: ActShowFile, Instance: i.BusName,
+			Arg: path.Dir(strings.TrimRight(i.MountPoint, "/") + "/" + strings.TrimLeft(i.FailedUploads[0], "/"))})
+		show.Icon = "folder-open"
+		m = append(m, show)
+	}
 	if i.AuthExpired {
 		m = append(m, item("Log in…", &Action{Kind: ActLogin, Instance: i.BusName}))
 	}

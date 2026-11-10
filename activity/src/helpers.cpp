@@ -79,6 +79,18 @@ QString quotaText(quint64 used, quint64 total)
     return QStringLiteral("Used %1 of %2").arg(quotaSizeText(used), quotaSizeText(total));
 }
 
+QString failedFilesText(const QStringList &paths)
+{
+    if (paths.isEmpty()) {
+        return QString();
+    }
+    const QString name = splitPath(paths.first()).name;
+    if (paths.size() == 1) {
+        return name;
+    }
+    return QObject::tr("%1 and %2 more").arg(name).arg(paths.size() - 1);
+}
+
 QString instanceLabel(const QString &account, const QString &mountPoint)
 {
     QString dir = splitPath(mountPoint).name;

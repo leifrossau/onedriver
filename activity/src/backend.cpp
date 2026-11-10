@@ -3,6 +3,7 @@
 #include "helpers.h"
 
 #include <QDateTime>
+#include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusError>
 #include <QDBusMessage>
@@ -100,6 +101,25 @@ QString Backend::account() const
 bool Backend::isError() const
 {
     return m_status.value(QStringLiteral("State")).toString() == QLatin1String("error");
+}
+
+QStringList Backend::failedUploadPaths() const
+{
+    const QVariant v = m_status.value(QStringLiteral("FailedUploads"));
+    if (v.canConvert<QDBusArgument>()) {
+        return qdbus_cast<QStringList>(v.value<QDBusArgument>());
+    }
+    return v.toStringList();
+}
+
+QString Backend::failedError() const
+{
+    return m_status.value(QStringLiteral("LastError")).toString();
+}
+
+QString Backend::failedFiles() const
+{
+    return helpers::failedFilesText(failedUploadPaths());
 }
 
 QString Backend::checkText() const
@@ -378,6 +398,24 @@ void Backend::callVoid(const QString &method)
 void Backend::togglePause()
 {
     callVoid(paused() ? QStringLiteral("Resume") : QStringLiteral("Pause"));
+}
+
+void Backend::retryFailed()
+{
+    callVoid(QStringLiteral("RetryFailed"));
+}
+
+void Backend::clearError()
+{
+    callVoid(QStringLiteral("ClearError"));
+}
+
+void Backend::showFailedFile()
+{
+    const QStringList paths = failedUploadPaths();
+    if (!paths.isEmpty()) {
+        openFolder(paths.first());
+    }
 }
 
 void Backend::syncNow()

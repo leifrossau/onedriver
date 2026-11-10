@@ -85,7 +85,16 @@ func NewTray(conn *dbus.Conn, opts Options) (*Tray, error) {
 	if t.sni, err = newSNI(conn, t.activate); err != nil {
 		return nil, err
 	}
-	t.notif = newNotifier(conn, opts.NotifyWindow, func(inst string) { t.Do(Action{Kind: ActLogin, Instance: inst}) })
+	t.notif = newNotifier(conn, opts.NotifyWindow, func(key, inst string) {
+		switch key {
+		case retryKey:
+			t.Do(Action{Kind: ActRetryFailed, Instance: inst})
+		case dismissKey:
+			t.Do(Action{Kind: ActClearError, Instance: inst})
+		default:
+			t.Do(Action{Kind: ActLogin, Instance: inst})
+		}
+	})
 	t.rebuild()
 	return t, nil
 }
@@ -279,7 +288,10 @@ func parseStatus(name string, st map[string]dbus.Variant) Instance {
 	ls, _ = st["LastSync"].Value().(int64)
 	// missing on daemons older than interface v1.5: false
 	checking := b("Checking")
+	// missing on daemons older than interface v1.6: no failed-upload actions
+	failed, canRetry := st["FailedUploads"].Value().([]string)
 	return Instance{
+		FailedUploads: failed, CanRetry: canRetry,
 		BusName: name, MountPoint: str("MountPoint"), Account: str("Account"),
 		State: str("State"), Paused: b("Paused"),
 		PendingUploads: u32("PendingUploads"), PendingDownloads: u32("PendingDownloads"),
@@ -433,6 +445,21 @@ func (t *Tray) Do(a Action) {
 		default:
 			log.Warn().Err(err).Msg("Resync() failed.")
 			t.notif.send(notification{Summary: "OneDrive", Body: "Could not refresh: " + err.Error(), Icon: "dialog-error"})
+		}
+	case ActShowFile:
+		t.opts.Run("xdg-open", a.Arg)
+	case ActRetryFailed, ActClearError:
+		method := map[string]string{ActRetryFailed: "RetryFailed", ActClearError: "ClearError"}[a.Kind]
+		c, cancel := ctx()
+		defer cancel()
+		err := t.conn.Object(a.Instance, mountObj).CallWithContext(c, mountIface+"."+method, 0).Err
+		switch {
+		case err == nil:
+			t.refresh(a.Instance)
+		case isUnknownMethod(err):
+			t.notif.send(notification{Summary: "OneDrive", Body: "Not supported by this onedriver version", Icon: "dialog-information"})
+		default:
+			log.Warn().Err(err).Str("method", method).Msg("D-Bus call failed.")
 		}
 	case ActPause, ActResume, ActSyncNow:
 		method := map[string]string{ActPause: "Pause", ActResume: "Resume", ActSyncNow: "SyncNow"}[a.Kind]
