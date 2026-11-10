@@ -64,6 +64,13 @@ private slots:
         QCOMPARE(helpers::quotaText(205700000000ULL, 1099511627776ULL), QString("Used 191.6 GB of 1.0 TB"));
     }
 
+    void failedFilesText()
+    {
+        QCOMPARE(helpers::failedFilesText({}), QString());
+        QCOMPARE(helpers::failedFilesText({"Docs/NoteCraft/index.html"}), QString("index.html"));
+        QCOMPARE(helpers::failedFilesText({"a.txt", "b.txt", "c.txt"}), QString("a.txt and 2 more"));
+    }
+
     void instanceLabel()
     {
         QCOMPARE(helpers::instanceLabel("me@example.com", "/home/me/OneDrive"), QString("me@example.com (OneDrive)"));

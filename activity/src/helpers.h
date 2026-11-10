@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 #include <QtGlobal>
 
 namespace helpers {
@@ -29,6 +30,10 @@ QString progressText(quint64 done, quint64 total);
 
 // "Used 191.6 GB of 1.0 TB", empty if the quota is unknown.
 QString quotaText(quint64 used, quint64 total);
+
+// What to show for failed uploads (paths relative to the mountpoint): the file
+// name of the first one, plus "and N more". Empty if there are none.
+QString failedFilesText(const QStringList &paths);
 
 // Name shown in the account selector, e.g. "me@example.com (OneDrive)".
 QString instanceLabel(const QString &account, const QString &mountPoint);
