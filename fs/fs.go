@@ -1195,8 +1195,16 @@ func (f *Filesystem) Rename(cancel <-chan struct{}, in *fuse.RenameIn, name stri
 		// it. The source keeps its own upload, as its ID does not change.
 		replacedID := replaced.ID()
 		ctx.Debug().Str("replacedID", replacedID).Msg("Rename replaced an existing item.")
-		f.DeleteID(replacedID)
-		f.content.Delete(replacedID)
+		if replaced.Name() != newName {
+			// Only the case differs (lookups are case insensitive): the
+			// kernel may still resolve the old spelling to this inode, so
+			// keep it around until the delta loop removes it.
+			f.uploads.CancelUpload(replacedID)
+			f.noteUploadGone(replacedID)
+		} else {
+			f.DeleteID(replacedID)
+			f.content.Delete(replacedID)
+		}
 	}
 
 	// now rename local copy
