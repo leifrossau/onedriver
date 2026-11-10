@@ -1,4 +1,4 @@
-# onedriver D-Bus interface (v1.5)
+# onedriver D-Bus interface (v1.6)
 
 Every running `onedriver` instance (one per mountpoint) exports a status and
 control interface on the **session bus**. It is used by `onedriver-tray` and
@@ -65,6 +65,13 @@ precedence applies (`error`, `paused`, `offline`), `State` is `syncing`.
 `LastSync` is updated when the triggered poll succeeded. Clients must cope
 with the property missing on older daemons.
 
+Additional property (v1.6): `FailedUploads` (`as`), the paths (relative to the
+mountpoint, sorted) of files whose upload was given up and that still exist
+locally. `State` is `error` while it is not empty (or authentication failed).
+The error clears by itself when a failed file is deleted or replaced locally,
+or when a later upload of the same path completes. Clients must cope with the
+property missing on older daemons.
+
 `PropertiesChanged` is emitted when any of these change, rate-limited to at
 most once per second (coalesced).
 
@@ -83,6 +90,11 @@ most once per second (coalesced).
 | `Evict` | `(s path) → ()` | same as setting `user.onedriver.evict` |
 | `GetWebURL` | `(s path) → s` | the item's OneDrive web URL (`webUrl`), for "View online" |
 | `Login` | `() → ()` | (v1.2) open the login window now, from the daemon process. Used after an `auth-expired` notification. Returns immediately; the result shows up as `State` leaving `error` and `LastError` being cleared, or as another `auth-expired` notification. Calling it while a login window is already open does nothing. Fails with `org.freedesktop.DBus.Error.Failed` right away if no window can be opened (no `DISPLAY`/`WAYLAND_DISPLAY`, or the daemon runs with `-n`); the message says to run `onedriver -n <mountpoint>` in a terminal. |
+| `GetFailedUploads` | `() → as` | (v1.6) the same list as the `FailedUploads` property |
+| `RetryFailed` | `() → ()` | (v1.6) queue the uploads of all failed files again (those that still exist locally with local changes) and clear their error entries; a file that fails again is reported again. |
+| `ClearError` | `() → ()` | (v1.6) dismiss the error state caused by failed uploads. The files stay marked as modified locally and are uploaded the next time they are saved. Does not clear an expired login (`Login` does that). |
+
+Clients should treat `org.freedesktop.DBus.Error.UnknownMethod` for the v1.6 methods as "daemon too old" and hide the matching actions.
 
 Errors use `org.freedesktop.DBus.Error.FileNotFound` for unknown paths and
 `org.freedesktop.DBus.Error.Failed` otherwise.
