@@ -121,6 +121,10 @@ func (d *fakeDaemon) SyncNow() *dbus.Error { return d.rec("SyncNow") }
 func (d *fakeDaemon) Login() *dbus.Error   { return d.rec("Login") }
 func (d *fakeDaemon) Resync() *dbus.Error  { return d.rec("Resync") }
 
+// RetryFailed and ClearError exist on daemons from interface v1.6 on.
+func (d *fakeDaemon) RetryFailed() *dbus.Error { return d.rec("RetryFailed") }
+func (d *fakeDaemon) ClearError() *dbus.Error  { return d.rec("ClearError") }
+
 // fakeNotifications is a stand-in for org.freedesktop.Notifications.
 type fakeNotifications struct {
 	got chan notifReq
@@ -520,5 +524,72 @@ func TestResyncOldDaemonShowsNotification(t *testing.T) {
 		assert.Contains(t, n.Body, "Not supported by this onedriver version")
 	case <-time.After(3 * time.Second):
 		t.Fatal("no notification")
+	}
+}
+
+func TestFailedUploadsMenuAndActions(t *testing.T) {
+	e := newEnv(t)
+	d := newFakeDaemon(t, e.addr, "home_u_A", "/home/u/A")
+	d.start(t)
+	require.Eventually(t, func() bool { return len(e.tray.Instances()) == 1 }, 3*time.Second, 20*time.Millisecond)
+	_, ok := e.layout(t).find(t, "Retry failed uploads")
+	assert.False(t, ok, "only shown while uploads failed")
+
+	d.mu.Lock()
+	d.status["FailedUploads"] = dbus.MakeVariant([]string{"docs/a.txt"})
+	d.status["LastError"] = dbus.MakeVariant("Could not upload docs/a.txt")
+	d.mu.Unlock()
+	d.set("State", "error")
+	click := func(label string) {
+		var id int32
+		require.Eventually(t, func() bool {
+			var ok bool
+			id, ok = e.layout(t).find(t, label)
+			return ok
+		}, 3*time.Second, 50*time.Millisecond, label)
+		menu := e.client.Object(e.tray.sni.busName, menuPath)
+		require.NoError(t, menu.Call(menuIface+".Event", 0, id, "clicked", dbus.MakeVariant(""), uint32(0)).Err)
+	}
+	click("Retry failed uploads")
+	require.Eventually(t, func() bool { return len(d.called()) == 1 && d.called()[0] == "RetryFailed" },
+		3*time.Second, 20*time.Millisecond)
+	click("Dismiss error")
+	require.Eventually(t, func() bool { return len(d.called()) == 2 && d.called()[1] == "ClearError" },
+		3*time.Second, 20*time.Millisecond)
+	click("Show file")
+	select {
+	case r := <-e.ran:
+		assert.Equal(t, []string{"xdg-open", "/home/u/A/docs"}, r)
+	case <-time.After(3 * time.Second):
+		t.Fatal("xdg-open was not run")
+	}
+
+	// the notification offers Retry and Dismiss
+	d.conn.Emit(mountObj, mountIface+".Notify", "upload-failed", "docs/a.txt", "boom")
+	select {
+	case n := <-e.notifs.got:
+		assert.Equal(t, []string{"retry", "Retry", "dismiss", "Dismiss"}, n.Actions)
+	case <-time.After(3 * time.Second):
+		t.Fatal("no notification")
+	}
+}
+
+func TestFailedUploadsOldDaemonHidesActions(t *testing.T) {
+	e := newEnv(t)
+	d := newFakeDaemon(t, e.addr, "home_u_A", "/home/u/A")
+	d.start(t)
+	require.Eventually(t, func() bool { return len(e.tray.Instances()) == 1 }, 3*time.Second, 20*time.Millisecond)
+	// an old daemon reports the error but not the failed files
+	d.mu.Lock()
+	d.status["LastError"] = dbus.MakeVariant("Could not upload a.txt")
+	d.mu.Unlock()
+	d.set("State", "error")
+	require.Eventually(t, func() bool {
+		_, ok := e.layout(t).find(t, "Error: Could not upload a.txt")
+		return ok
+	}, 3*time.Second, 50*time.Millisecond)
+	for _, label := range []string{"Retry failed uploads", "Dismiss error", "Show file"} {
+		_, ok := e.layout(t).find(t, label)
+		assert.False(t, ok, label)
 	}
 }

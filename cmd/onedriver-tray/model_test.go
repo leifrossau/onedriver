@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAggregateState(t *testing.T) {
@@ -150,4 +151,34 @@ func TestComposeCoalesces(t *testing.T) {
 	failed := compose([]notifEvent{{"upload-failed", "x.bin", "too big", "/m", "inst"}})
 	assert.Contains(t, failed[0].Body, "x.bin")
 	assert.Contains(t, failed[0].Body, "too big")
+	assert.True(t, failed[0].Retry)
+	assert.False(t, failed[0].Login)
+	assert.Equal(t, "inst", failed[0].Instance)
+}
+
+func TestMenuFailedUploads(t *testing.T) {
+	inst := Instance{BusName: "b", MountPoint: "/mnt/od", State: "error", LastError: "Could not upload docs/a.txt",
+		FailedUploads: []string{"docs/a.txt", "b.txt"}, CanRetry: true}
+	m := BuildMenu([]Instance{inst})
+	assert.Equal(t, "Error: Could not upload docs/a.txt", m[2].Label)
+	retry := find(m, "Retry failed uploads")
+	require.NotNil(t, retry)
+	assert.Equal(t, ActRetryFailed, retry.Action.Kind)
+	assert.Equal(t, ActClearError, find(m, "Dismiss error").Action.Kind)
+	show := find(m, "Show file")
+	require.NotNil(t, show)
+	assert.Equal(t, ActShowFile, show.Action.Kind)
+	assert.Equal(t, "/mnt/od/docs", show.Action.Arg)
+
+	// an older daemon cannot retry or dismiss (and reports no failed files)
+	inst.CanRetry = false
+	m = BuildMenu([]Instance{inst})
+	assert.Nil(t, find(m, "Retry failed uploads"))
+	assert.Nil(t, find(m, "Dismiss error"))
+
+	// no actions without failed uploads (e.g. a login error) or without an error
+	m = BuildMenu([]Instance{{BusName: "b", MountPoint: "/m", State: "error", AuthExpired: true}})
+	assert.Nil(t, find(m, "Retry failed uploads"))
+	m = BuildMenu([]Instance{{BusName: "b", MountPoint: "/m", State: "idle", FailedUploads: []string{"a"}, CanRetry: true}})
+	assert.Nil(t, find(m, "Show file"))
 }
