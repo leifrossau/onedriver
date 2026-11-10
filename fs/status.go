@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/jstaf/onedriver/fs/graph"
 	"github.com/jstaf/onedriver/fs/status"
 	"github.com/rs/zerolog/log"
@@ -54,6 +56,7 @@ type syncControl struct {
 	mu            sync.Mutex
 	lastSync      time.Time
 	lastError     string
+	uploadError   string // lastError as set by the latest dropped upload
 	authFailed    bool
 	failedUploads map[string]string // item ID -> path of uploads that were dropped
 	recent        []status.Activity // oldest first, at most maxRecent
@@ -152,22 +155,128 @@ func (f *Filesystem) noteUploadDropped(id, path string, cause error) {
 	}
 	f.ctl.mu.Lock()
 	f.ctl.failedUploads[id] = relPath(path)
+	f.ctl.uploadError = msg
 	f.ctl.mu.Unlock()
 	f.recordActivity(path, status.ActionError)
 	f.notify(status.Notification{Kind: status.KindUploadFailed, Path: relPath(path), Message: msg})
 }
 
 // noteUploadDone is called when an upload finished, which clears the error
-// state of that item.
-func (f *Filesystem) noteUploadDone(ids ...string) {
+// state of that item, and of any other failed upload for the same path (an
+// older version of the file that has an ID of its own).
+func (f *Filesystem) noteUploadDone(path string, ids ...string) {
 	for _, id := range ids {
 		f.stateChanged(id)
 	}
+	rel := relPath(path)
 	f.ctl.mu.Lock()
 	for _, id := range ids {
 		delete(f.ctl.failedUploads, id)
 	}
+	for id, p := range f.ctl.failedUploads {
+		if p == rel {
+			delete(f.ctl.failedUploads, id)
+		}
+	}
+	f.ctl.failedChangedLocked()
 	f.ctl.mu.Unlock()
+}
+
+// noteUploadGone is called when the item of a failed or dropped upload no
+// longer exists locally (deleted or replaced): there is nothing left to upload
+// and no error to show.
+func (f *Filesystem) noteUploadGone(ids ...string) {
+	f.ctl.mu.Lock()
+	for _, id := range ids {
+		delete(f.ctl.failedUploads, id)
+	}
+	f.ctl.failedChangedLocked()
+	f.ctl.mu.Unlock()
+}
+
+// failedChangedLocked drops the upload error message once no failed upload is
+// left. c.mu must be held.
+func (c *syncControl) failedChangedLocked() {
+	if len(c.failedUploads) == 0 && !c.authFailed && c.lastError == c.uploadError {
+		c.lastError = ""
+	}
+}
+
+// pruneFailed forgets failed uploads whose item no longer exists locally.
+func (f *Filesystem) pruneFailed() {
+	f.ctl.mu.Lock()
+	ids := make([]string, 0, len(f.ctl.failedUploads))
+	for id := range f.ctl.failedUploads {
+		ids = append(ids, id)
+	}
+	f.ctl.mu.Unlock()
+	var gone []string
+	for _, id := range ids {
+		if f.GetID(id) == nil && f.GetID(f.uploads.resolveID(id)) == nil {
+			gone = append(gone, id)
+		}
+	}
+	if len(gone) > 0 {
+		f.noteUploadGone(gone...)
+	}
+}
+
+// FailedUploads returns the paths (relative to the mountpoint, sorted) of the
+// files whose upload was given up and that still exist locally.
+func (f *Filesystem) FailedUploads() []string {
+	f.pruneFailed()
+	f.ctl.mu.Lock()
+	out := make([]string, 0, len(f.ctl.failedUploads))
+	for _, p := range f.ctl.failedUploads {
+		out = append(out, p)
+	}
+	f.ctl.mu.Unlock()
+	sort.Strings(out)
+	return out
+}
+
+// RetryFailed queues the failed uploads again: every failed item that still
+// exists locally with local changes is uploaded from scratch, and the error
+// entries are cleared (a new failure creates them again).
+func (f *Filesystem) RetryFailed() {
+	f.ctl.mu.Lock()
+	failed := make(map[string]string, len(f.ctl.failedUploads))
+	for id, p := range f.ctl.failedUploads {
+		failed[id] = p
+	}
+	f.ctl.mu.Unlock()
+	for id := range failed {
+		inode := f.GetID(id)
+		if inode == nil {
+			inode = f.GetID(f.uploads.resolveID(id))
+		}
+		f.noteUploadGone(id)
+		f.stateChanged(id)
+		if inode == nil || !inode.HasChanges() {
+			continue
+		}
+		nodeID := inode.nodeID
+		// queueing blocks until the upload loop takes the session
+		go f.Fsync(nil, &fuse.FsyncIn{InHeader: fuse.InHeader{NodeId: nodeID}})
+	}
+}
+
+// ClearError dismisses the error state caused by failed uploads. The files
+// stay marked as modified and are uploaded the next time they are saved.
+func (f *Filesystem) ClearError() {
+	f.ctl.mu.Lock()
+	ids := make([]string, 0, len(f.ctl.failedUploads))
+	for id := range f.ctl.failedUploads {
+		ids = append(ids, id)
+	}
+	f.ctl.failedUploads = make(map[string]string)
+	if !f.ctl.authFailed {
+		f.ctl.lastError = ""
+	}
+	f.ctl.mu.Unlock()
+	for _, id := range ids {
+		f.stateChanged(id)
+	}
 }
 
 // noteAuthFailure is called when the access tokens could not be renewed.
@@ -397,6 +506,7 @@ func (f *Filesystem) Recent(limit int) []status.Activity {
 // the quota and the size of the content cache are refreshed in the background
 // and may be slightly stale (or 0 right after startup).
 func (f *Filesystem) Status() status.Status {
+	f.pruneFailed()
 	pins := f.PinStatus()
 	s := status.Status{
 		Paused:           f.Paused(),

@@ -199,6 +199,9 @@ func (u *UploadManager) uploadLoop(duration time.Duration) {
 						u.touch(session.ID)
 						continue
 					}
+					if isItemNotFound(session.lastErr()) && u.handleNotFound(session) {
+						continue
+					}
 					session.retries++
 					if session.retries > 5 {
 						log.Error().
@@ -211,17 +214,23 @@ func (u *UploadManager) uploadLoop(duration time.Duration) {
 								"marked as modified and will be uploaded the next time it is saved.")
 						u.finishUpload(session.ID)
 						u.forgetIfIdle(session.ID)
+						inode := u.fs.GetID(session.OldID)
+						if inode == nil {
+							inode = u.fs.GetID(session.ID)
+						}
+						if inode == nil {
+							// deleted or replaced in the meantime: nothing
+							// is lost, so this is not an error
+							u.fs.noteUploadGone(session.ID, session.OldID)
+							continue
+						}
 						u.fs.noteUploadDropped(session.ID, u.sessionPath(session), session)
 						// Do not leave the inode looking clean: hasChanges was
 						// cleared when the upload was queued, and with the
 						// session gone IsUploadPending is false too, so delta
 						// would overwrite the unuploaded local content with the
 						// server's copy. Re-mark it as modified instead.
-						inode := u.fs.GetID(session.OldID)
-						if inode == nil {
-							inode = u.fs.GetID(session.ID)
-						}
-						if inode != nil {
+						{
 							inode.Lock()
 							inode.hasChanges = true
 							inode.Unlock()
@@ -278,7 +287,7 @@ func (u *UploadManager) uploadLoop(duration time.Duration) {
 					// the old ID is the one that was used to add it to the queue.
 					// cleanup the session.
 					u.finishUpload(session.OldID)
-					u.fs.noteUploadDone(session.ID, session.OldID)
+					u.fs.noteUploadDone(u.sessionPath(session), session.ID, session.OldID)
 					u.fs.recordActivity(u.sessionPath(session), status.ActionUploaded)
 					// only now does the transfer leave the list, so it shows
 					// up in the recent activity first
@@ -287,6 +296,54 @@ func (u *UploadManager) uploadLoop(duration time.Duration) {
 			}
 		}
 	}
+}
+
+// handleNotFound deals with an upload that failed because the server does not
+// know the item ID (404 itemNotFound). Only called on the upload loop
+// goroutine. It returns true if the session was dealt with: dropped silently
+// because the item no longer exists locally (it was deleted or replaced, so
+// nothing is lost), or reset to be created again by parent ID and name. It
+// returns false for a session that should be retried or failed as usual.
+func (u *UploadManager) handleNotFound(session *UploadSession) bool {
+	session.Lock()
+	id, oldID, recreated := session.ID, session.OldID, session.recreated
+	session.Unlock()
+	inode := u.fs.GetID(oldID)
+	if inode == nil {
+		inode = u.fs.GetID(id)
+	}
+	if inode == nil {
+		log.Debug().Str("id", id).Str("name", session.Name).
+			Msg("Upload target no longer exists locally, dropping the upload.")
+		u.finishUpload(id)
+		u.forgetIfIdle(id)
+		u.fs.noteUploadGone(id, oldID)
+		return true
+	}
+	if recreated || isLocalID(id) || inode.IsDir() {
+		return false
+	}
+	inode.RLock()
+	name := inode.DriveItem.Name
+	parentID := ""
+	if inode.DriveItem.Parent != nil {
+		parentID = inode.DriveItem.Parent.ID
+	}
+	inode.RUnlock()
+	if name == "" || parentID == "" {
+		return false
+	}
+	log.Warn().Str("id", id).Str("name", name).
+		Msg("The server does not know this item (anymore), creating it again by name.")
+	session.Lock()
+	session.recreate, session.recreated = true, true
+	session.Name, session.ParentID = name, parentID
+	session.Unlock()
+	session.cancel(u.auth)
+	u.tr().setState(id, status.DirUpload, status.TransferRetrying)
+	u.touch(id)
+	session.setState(uploadNotStarted, nil)
+	return true
 }
 
 // QueueUpload queues an item for upload.

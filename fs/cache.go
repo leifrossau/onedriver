@@ -444,6 +444,7 @@ func (f *Filesystem) InsertChild(parentID string, child *Inode) uint64 {
 func (f *Filesystem) DeleteID(id string) {
 	f.deleteID(id)
 	f.uploads.CancelUpload(id)
+	f.noteUploadGone(id)
 }
 
 // deleteID removes an item from the cache and its parent without touching
